@@ -1,0 +1,14 @@
+{
+  "name": "signaldrops",
+  "version": "2.4.0",
+  "private": true,
+  "description": "SignalDrops — бесплатный Telegram Mini App с Twitch-дропсами Rust",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "telegram:setup": "node scripts/telegram-setup.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

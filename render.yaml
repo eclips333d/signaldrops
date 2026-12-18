@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: signaldrops
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: SIGNALDROPS_PUBLIC
+        value: "1"
+      - key: TELEGRAM_BOT_USERNAME
+        sync: false
