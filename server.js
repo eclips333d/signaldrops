@@ -32,10 +32,12 @@ const HIDDEN_VBS = path.join(APP_ROOT, "start-hidden.vbs");
 const PORT = Number(process.env.PORT || process.env.RDR_PORT || 8787);
 const HOST = process.env.HOST || (PUBLIC_MODE ? "0.0.0.0" : "127.0.0.1");
 const APP_ID = "SignalDrops";
-const APP_VERSION = "2.4.0";
+const APP_VERSION = "2.4.1";
 const BOT_USERNAME = String(process.env.TELEGRAM_BOT_USERNAME || "")
   .replace(/^@/, "")
   .trim();
+const TELEGRAM_BOT_TOKEN = String(process.env.TELEGRAM_BOT_TOKEN || "").trim();
+const TELEGRAM_WEBHOOK_SECRET = String(process.env.TELEGRAM_WEBHOOK_SECRET || "").trim();
 
 const GAME_KEY = "rust";
 const ROUNDS_URL = "https://dropsdb.com/internal/rust/rounds.json?platform=twitch";
@@ -910,6 +912,103 @@ async function registerProtocol() {
 }
 
 /* ------------------------------------------------------------------ */
+/*  Telegram-бот: ответ на /start и другие команды                     */
+/* ------------------------------------------------------------------ */
+
+function telegramWebappUrl() {
+  const raw =
+    process.env.TELEGRAM_WEBAPP_URL ||
+    process.env.PUBLIC_URL ||
+    process.env.RENDER_EXTERNAL_URL ||
+    "";
+  return String(raw).trim().replace(/\/+$/, "");
+}
+
+async function registerTelegramWebhook() {
+  if (!TELEGRAM_BOT_TOKEN) return;
+  const base = telegramWebappUrl();
+  if (!base) {
+    log("Telegram: не задан публичный URL (RENDER_EXTERNAL_URL / TELEGRAM_WEBAPP_URL)");
+    return;
+  }
+  const webhookUrl = base + "/api/telegram/webhook";
+  const payload = {
+    url: webhookUrl,
+    allowed_updates: ["message", "edited_message"],
+  };
+  if (TELEGRAM_WEBHOOK_SECRET) payload.secret_token = TELEGRAM_WEBHOOK_SECRET;
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10000),
+    });
+    const data = await response.json().catch(() => null);
+    if (response.ok && data && data.ok) {
+      log("Telegram: вебхук установлен — " + webhookUrl);
+    } else {
+      const description = (data && data.description) || `HTTP ${response.status}`;
+      log("Telegram: setWebhook не удался: " + description);
+    }
+  } catch (err) {
+    log("Telegram: ошибка setWebhook: " + shortError(err));
+  }
+}
+
+async function telegramSendMessage(chatId, text, extra = {}) {
+  const response = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chat_id: chatId, text, ...extra }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    log("Telegram sendMessage: HTTP " + response.status + " " + detail.slice(0, 160));
+  }
+}
+
+async function handleTelegramUpdate(update) {
+  if (!TELEGRAM_BOT_TOKEN) return;
+  const message = update && (update.message || update.edited_message);
+  if (!message || !message.chat || typeof message.text !== "string") return;
+  const command = message.text
+    .trim()
+    .split(/\s+/)[0]
+    .split("@")[0]
+    .toLowerCase();
+  if (!["/start", "/drops", "/help", "/menu"].includes(command)) return;
+
+  const url = telegramWebappUrl();
+  const lines = [
+    "SignalDrops — бесплатные Twitch-дропсы Rust: лента раундов, отметки «Забрано» и цены FunPay.",
+  ];
+  if (command === "/help") {
+    lines.push("Поддержка: @eclipsee666");
+  }
+  const extra = {};
+  if (url) {
+    lines.push("", "Открыть приложение: " + url, "Или нажми кнопку ниже 👇");
+    const isPrivate = message.chat.type === "private";
+    extra.reply_markup = {
+      inline_keyboard: [
+        [
+          isPrivate
+            ? { text: "Открыть SignalDrops", web_app: { url } }
+            : { text: "Открыть SignalDrops", url },
+        ],
+      ],
+    };
+  }
+  try {
+    await telegramSendMessage(message.chat.id, lines.join("\n"), extra);
+  } catch (err) {
+    log("Ошибка ответа боту: " + shortError(err));
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /*  HTTP-сервер                                                        */
 /* ------------------------------------------------------------------ */
 
@@ -1119,6 +1218,18 @@ const routes = {
     }
   },
 
+  "POST /api/telegram/webhook": async (req, res) => {
+    if (TELEGRAM_WEBHOOK_SECRET) {
+      const got = req.headers["x-telegram-bot-api-secret-token"];
+      if (got !== TELEGRAM_WEBHOOK_SECRET) {
+        return sendJson(res, 401, { ok: false });
+      }
+    }
+    const update = await readBody(req, 256 * 1024);
+    sendJson(res, 200, { ok: true });
+    void handleTelegramUpdate(update);
+  },
+
   "POST /api/funpay/prices": async (req, res) => {
     const body = await readBody(req);
     const rawItems = Array.isArray(body.items) ? body.items.slice(0, FUNPAY_MAX_ITEMS) : [];
@@ -1251,6 +1362,7 @@ async function main() {
     );
     void registerProtocol();
     void refreshFunpayIndex();
+    void registerTelegramWebhook();
     if (!state.meta.lastSuccess) {
       await refresh({ silent: false });
     } else {
